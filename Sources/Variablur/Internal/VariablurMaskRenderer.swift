@@ -12,221 +12,245 @@ import OSLog
 import SwiftUI
 import UIKit
 
-private final class CachedMaskImage {
-    let image: CGImage
+// Radius controls the backdrop filter, not the pixels in its mask.
+struct MaskRequest: Hashable {
+    let width: Int
+    let height: Int
+    let scale: CGFloat
+    let mode: VariablurMode
 
-    init(_ image: CGImage) {
-        self.image = image
+    init?(size: CGSize, scale: CGFloat, mode: VariablurMode) {
+        guard var width = Int(exactly: ceil(size.width * scale)), width > 0,
+            var height = Int(exactly: ceil(size.height * scale)), height > 0
+        else { return nil }
+
+        // Core Animation stretches identical rows or columns. The position
+        // along a collapsed axis doesn't affect the mask either.
+        if case .directional(let curve, var start, var end, let fadeHeight) = mode {
+            if start.x != end.x {
+                // Metal treats subpixel spans below its threshold as vertical.
+                // Round each endpoint to Float before testing the squared length.
+                let spanX = CGFloat(max(width - 1, 1))
+                let spanY = CGFloat(max(height - 1, 1))
+                let dx = Float(end.x * spanX) - Float(start.x * spanX)
+                let dy = Float((1 - end.y) * spanY) - Float((1 - start.y) * spanY)
+                // Match the fused multiply-add in Metal's dot product at the cutoff.
+                if (dx * dx).addingProduct(dy, dy) < 0.0001 {
+                    end = start
+                } else if start.y == end.y {
+                    height = 1
+                    start.y = 0
+                    end.y = 0
+                }
+            }
+            if start.x == end.x {
+                width = 1
+                start.x = 0
+                end.x = 0
+            }
+
+            // Fades span at least one pixel. Nonfinite heights mean a full-length fade.
+            self.mode = .directional(
+                curve: curve,
+                startPoint: start,
+                endPoint: end,
+                height: fadeHeight.isFinite ? max(fadeHeight, 1 / scale) : .infinity
+            )
+        } else {
+            self.mode = mode
+        }
+
+        self.width = width
+        self.height = height
+        self.scale = scale
+    }
+
+    var extent: CGRect {
+        CGRect(x: 0, y: 0, width: width, height: height)
+    }
+
+    func point(for unit: UnitPoint) -> CGPoint {
+        // SwiftUI measures from the top left, Core Image from the bottom left.
+        CGPoint(
+            x: unit.x * CGFloat(max(width - 1, 1)),
+            y: (1 - unit.y) * CGFloat(max(height - 1, 1))
+        )
+    }
+}
+
+@MainActor
+private final class MaskCache {
+    private final class Entry {
+        let image: CGImage
+        let cost: Int
+        var lastUse: Int
+
+        init(image: CGImage, cost: Int, lastUse: Int) {
+            self.image = image
+            self.cost = cost
+            self.lastUse = lastUse
+        }
+    }
+
+    private struct Evicted {
+        weak var image: CGImage?
+        let lastUse: Int
+    }
+
+    private let byteLimit = 16 * 1024 * 1024
+    private let countLimit = 128
+    private var masks: [MaskRequest: Entry] = [:]
+    private var history: [MaskRequest: Evicted] = [:]
+    private var clock = 0
+    // The first miss after a resident hit starts a scan. A repeat predicts its length.
+    private var scan = 1..<1
+
+    init() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(clear(_:)),
+            name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil
+        )
+    }
+
+    @objc private func clear(_: Notification) {
+        masks.removeAll()
+        history.removeAll()
+        clock = 0
+        scan = 1..<1
+    }
+
+    func image(for request: MaskRequest, render: () -> CGImage?) -> CGImage? {
+        clock += 1
+        if let entry = masks[request] {
+            scan = (clock + 1)..<(clock + 1)
+            entry.lastUse = clock
+            return entry.image
+        }
+
+        let previous = history.removeValue(forKey: request)
+        guard let image = previous?.image ?? render() else { return nil }
+        let cost = image.bytesPerRow * image.height
+        if makeRoom(for: cost, since: previous?.lastUse) {
+            masks[request] = Entry(image: image, cost: cost, lastUse: clock)
+        } else {
+            remember(image, for: request, lastUse: clock)
+        }
+        return image
+    }
+
+    private func makeRoom(for cost: Int, since lastUse: Int?) -> Bool {
+        guard cost <= byteLimit else { return false }
+
+        // Protect masks used since this one, even when evicting several to fit it.
+        var excess = cost - byteLimit
+        var protectedBytes = cost
+        var protectedCount = 1
+        for mask in masks.values {
+            excess += mask.cost
+            if let lastUse, mask.lastUse > lastUse {
+                protectedBytes += mask.cost
+                protectedCount += 1
+            }
+        }
+        if let lastUse, protectedBytes > byteLimit || protectedCount > countLimit {
+            // Use the repeat distance to protect the tail until a resident hit
+            // or the next pass, even if some requests fell out of history.
+            if clock >= scan.upperBound { scan = clock..<(clock + (clock - lastUse)) }
+            return false
+        }
+        if excess <= 0 && masks.count < countLimit { return true }
+        if history.count == countLimit && scan.contains(clock) {
+            // A missing sample at its predicted position means the animation changed.
+            guard history.values.contains(where: { $0.lastUse == clock - scan.count }) else { return false }
+            scan = clock..<clock
+        }
+
+        for (key, victim) in masks.sorted(by: { $0.value.lastUse < $1.value.lastUse }) {
+            masks.removeValue(forKey: key)
+            remember(victim.image, for: key, lastUse: victim.lastUse)
+            excess -= victim.cost
+            if excess <= 0 { break }
+        }
+        return true
+    }
+
+    private func remember(_ image: CGImage, for request: MaskRequest, lastUse: Int) {
+        if history.count == countLimit {
+            // Keep the first two requests to detect both a restart and a switch.
+            // Within a pass, sample new requests without displacing live images.
+            guard let victim = history.randomElement(),
+                victim.value.lastUse != scan.lowerBound, victim.value.lastUse != scan.lowerBound + 1,
+                !scan.contains(clock) || victim.value.image == nil
+            else { return }
+            history.removeValue(forKey: victim.key)
+        }
+        history[request] = Evicted(image: image, lastUse: lastUse)
     }
 }
 
 @MainActor
 enum VariablurMaskRenderer {
     private static let logger = Logger(subsystem: "com.whatsinlab.variablur", category: "VariablurMaskRenderer")
-    private static let renderedMasks = NSCache<NSString, CachedMaskImage>()
 
+    private static let cache = MaskCache()
+    private static let maskColorSpace = CGColorSpaceCreateDeviceGray()
     private static let context = CIContext(options: [
-        .workingColorSpace: CGColorSpace(name: CGColorSpace.linearSRGB) as Any,
-        .outputColorSpace: CGColorSpace(name: CGColorSpace.linearSRGB) as Any,
+        // Mask values represent coverage, so skip color matching.
+        .workingColorSpace: NSNull(),
         .cacheIntermediates: false,
         .priorityRequestLow: true,
     ])
 
-    static func makeMaskImage(
-        size: CGSize,
-        scale: CGFloat,
-        configuration: VariablurConfiguration
-    ) -> CGImage? {
-        let canvas = MaskCanvas(size: size, scale: scale)
-        let key = cacheKey(canvas: canvas, scale: scale, configuration: configuration)
+    static func makeMaskImage(for request: MaskRequest) -> CGImage? {
+        cache.image(for: request) { render(request) }
+    }
 
-        if let cached = renderedMasks.object(forKey: key as NSString) {
-            return cached.image
-        }
-
-        guard let invocation = KernelInvocation(canvas: canvas, scale: scale, configuration: configuration) else {
-            return nil
-        }
-
-        guard let output = invocation.kernel.apply(extent: canvas.extent, arguments: invocation.arguments) else {
+    private static func render(_ request: MaskRequest) -> CGImage? {
+        guard let output = VariablurShaderLibrary.mask(for: request) else {
             logger.error("Failed to apply Core Image mask kernel.")
             return nil
         }
 
-        guard let cgImage = context.createCGImage(output, from: canvas.extent) else {
-            logger.error("Failed to render Core Image mask output.")
+        // CIContext.createCGImage doesn't support A8. Render directly into a
+        // tightly packed alpha bitmap so even a one-pixel column needs no padding.
+        guard
+            let bitmap = CGContext(
+                data: nil,
+                width: request.width,
+                height: request.height,
+                bitsPerComponent: 8,
+                bytesPerRow: request.width,
+                space: maskColorSpace,
+                bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+            ),
+            let data = bitmap.data
+        else {
+            logger.error("Failed to allocate mask bitmap.")
             return nil
         }
 
-        renderedMasks.setObject(CachedMaskImage(cgImage), forKey: key as NSString)
+        let destination = CIRenderDestination(
+            bitmapData: data,
+            width: request.width,
+            height: request.height,
+            bytesPerRow: bitmap.bytesPerRow,
+            format: .A8
+        )
+        destination.isFlipped = true
+        do {
+            let task = try context.startTask(toRender: output, to: destination)
+            try task.waitUntilCompleted()
+        } catch {
+            logger.error("Failed to render mask: \(error.localizedDescription)")
+            return nil
+        }
+        guard let cgImage = bitmap.makeImage() else {
+            logger.error("Failed to create mask image.")
+            return nil
+        }
         return cgImage
-    }
-
-    private static func cacheKey(
-        canvas: MaskCanvas,
-        scale: CGFloat,
-        configuration: VariablurConfiguration
-    ) -> String {
-        "canvas=\(canvas.width)x\(canvas.height);scale=\(scale);\(configuration.signature)"
-    }
-}
-
-private struct MaskCanvas {
-    let width: Int
-    let height: Int
-
-    init(size: CGSize, scale: CGFloat) {
-        width = max(1, Int(ceil(size.width * scale)))
-        height = max(1, Int(ceil(size.height * scale)))
-    }
-
-    var extent: CGRect {
-        CGRect(x: 0, y: 0, width: width, height: height)
-    }
-}
-
-private struct KernelInvocation {
-    let kernel: CIColorKernel
-    let arguments: [Any]
-
-    init?(canvas: MaskCanvas, scale: CGFloat, configuration: VariablurConfiguration) {
-        switch configuration.mode {
-        case let .all(curve):
-            guard let kernel = VariablurShaderLibrary.allMask else {
-                return nil
-            }
-            let encodedCurve = curve.encodedForMaskKernel()
-            self.kernel = kernel
-            arguments = [
-                Float(canvas.width),
-                Float(canvas.height),
-                Float(Self.cornerRadius(canvas: canvas, scale: scale)),
-                Float(max(1.0, 16.0 * Double(scale))),
-                encodedCurve.mode,
-                encodedCurve.values[0],
-                encodedCurve.values[1],
-                encodedCurve.values[2],
-                encodedCurve.values[3],
-                encodedCurve.values[4],
-                encodedCurve.values[5],
-                encodedCurve.values[6],
-                encodedCurve.values[7],
-                encodedCurve.values[8],
-            ]
-
-        case let .directional(curve, startPoint, endPoint, height):
-            guard let kernel = VariablurShaderLibrary.directionalMask else {
-                return nil
-            }
-            let ramp = DirectionalRamp(
-                canvas: canvas,
-                scale: scale,
-                startPoint: startPoint,
-                endPoint: endPoint,
-                height: height
-            )
-            let encodedCurve = curve.encodedForMaskKernel()
-            self.kernel = kernel
-            arguments = [
-                Float(canvas.width),
-                Float(canvas.height),
-                Float(ramp.start.x),
-                Float(ramp.start.y),
-                Float(ramp.end.x),
-                Float(ramp.end.y),
-                Float(ramp.length),
-                encodedCurve.mode,
-                encodedCurve.values[0],
-                encodedCurve.values[1],
-                encodedCurve.values[2],
-                encodedCurve.values[3],
-                encodedCurve.values[4],
-                encodedCurve.values[5],
-                encodedCurve.values[6],
-                encodedCurve.values[7],
-                encodedCurve.values[8],
-            ]
-        }
-    }
-
-    private static func cornerRadius(canvas: MaskCanvas, scale: CGFloat) -> Double {
-        let screenBased = Double(UIScreen.main.variablurDisplayCornerRadius * scale)
-        let fallback = Double(min(canvas.width, canvas.height)) * 0.12
-        let chosen = screenBased > 0 ? screenBased : fallback
-        return min(chosen, Double(min(canvas.width, canvas.height)) * 0.5)
-    }
-}
-
-private struct DirectionalRamp {
-    let start: CGPoint
-    let end: CGPoint
-    let length: Double
-
-    init(
-        canvas: MaskCanvas,
-        scale: CGFloat,
-        startPoint: UnitPoint,
-        endPoint: UnitPoint,
-        height: CGFloat
-    ) {
-        start = Self.point(for: startPoint, canvas: canvas)
-        end = Self.point(for: endPoint, canvas: canvas)
-
-        if height.isFinite {
-            length = max(1.0, Double(height * scale))
-        } else {
-            let dx = end.x - start.x
-            let dy = end.y - start.y
-            length = max(1.0, sqrt(dx * dx + dy * dy))
-        }
-    }
-
-    private static func point(for unit: UnitPoint, canvas: MaskCanvas) -> CGPoint {
-        // Public UnitPoint follows SwiftUI/UIKit top-left coordinates. Core Image
-        // destination coordinates use the image-space vertical orientation, so
-        // flip Y before passing directional endpoints into the Metal kernel.
-        CGPoint(
-            x: unit.x * CGFloat(max(canvas.width - 1, 1)),
-            y: (1 - unit.y) * CGFloat(max(canvas.height - 1, 1))
-        )
-    }
-}
-
-private struct EncodedCurve {
-    let mode: Float
-    let values: [Float]
-
-    static func bezier(_ p1x: Double, _ p1y: Double, _ p2x: Double, _ p2y: Double) -> Self {
-        EncodedCurve(
-            mode: 0,
-            values: [
-                Float(p1x),
-                Float(p1y),
-                Float(p2x),
-                Float(p2y),
-                0,
-                0,
-                0,
-                0,
-                0,
-            ]
-        )
-    }
-
-    static func sampled(_ samples: [Double]) -> Self {
-        let values = Array((samples + Array(repeating: 1.0, count: 9)).prefix(9))
-        return EncodedCurve(mode: 1, values: values.map(Float.init))
-    }
-}
-
-private extension Curve {
-    func encodedForMaskKernel() -> EncodedCurve {
-        switch kind {
-        case let .bezier(x1, y1, x2, y2):
-            return .bezier(x1, y1, x2, y2)
-        case let .sampled(samples):
-            return .sampled(samples)
-        }
     }
 }
 #endif

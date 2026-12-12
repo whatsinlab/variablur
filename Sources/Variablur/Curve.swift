@@ -15,18 +15,15 @@ import SwiftUI
 /// clear region of a ``Variation``. Use one of the built-in curves for common
 /// easing shapes, or create a custom cubic Bezier curve with
 /// ``init(_:_:_:_:)``.
-public struct Curve: Equatable, Sendable {
+public struct Curve: Hashable, Sendable {
     let kind: Kind
-
-    init(kind: Kind) {
-        self.kind = kind
-    }
 
     /// Creates a cubic Bezier timing curve.
     ///
     /// The curve starts at `(0, 0)` and ends at `(1, 1)`. The four arguments
     /// define the two intermediate control points, using the same coordinate
-    /// convention as SwiftUI timing curves.
+    /// convention as SwiftUI timing curves. Nonfinite coordinates fall back
+    /// to ``linear``.
     ///
     /// - Parameters:
     ///   - p1x: The x-coordinate of the first control point of the cubic Bezier curve.
@@ -39,20 +36,24 @@ public struct Curve: Equatable, Sendable {
         _ p2x: Double,
         _ p2y: Double
     ) {
-        self.init(kind: .bezier(p1x, p1y, p2x, p2y))
+        guard p1x.isFinite, p1y.isFinite, p2x.isFinite, p2y.isFinite else {
+            self = .linear
+            return
+        }
+        kind = .bezier(p1x, p1y, p2x, p2y)
     }
 
     /// Creates a curve from a native SwiftUI unit curve.
     ///
     /// Because `UnitCurve` does not expose its control points, Variablur samples
-    /// it once and evaluates the sampled table in the mask shader.
+    /// it once and evaluates the sampled table in the mask shader. Nonfinite
+    /// samples fall back to ``linear``.
     ///
     /// - Parameter unitCurve: The SwiftUI curve to sample.
     @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
     public init(_ unitCurve: UnitCurve) {
-        self.init(kind: .sampled((0 ... 8).map { index in
-            unitCurve.value(at: Double(index) / 8.0)
-        }))
+        let samples = (0...8).map { unitCurve.value(at: Double($0) / 8.0) }
+        kind = samples.allSatisfy(\.isFinite) ? .sampled(samples) : Self.linear.kind
     }
 
     /// A linear progression.
@@ -131,7 +132,7 @@ public struct Curve: Equatable, Sendable {
     /// A circular ease-in-out progression.
     public static let circInOut = Self(0.85, 0, 0.15, 1)
 
-    enum Kind: Equatable, Sendable {
+    enum Kind: Hashable, Sendable {
         case bezier(Double, Double, Double, Double)
         case sampled([Double])
     }
