@@ -57,9 +57,13 @@ content
 
 ## Requirements
 
-- Swift 6.3 or later
-- iOS 14.0 or later
-- macOS 11.0 or later
+- Swift 6.3 or later and Xcode with the Metal toolchain and iOS SDK.
+- iOS 14 or later for live blur. On native macOS 11 or later, the package
+  builds, but the modifier returns the original view unchanged.
+
+> [!WARNING]
+> Live blur uses private Core Animation APIs. An OS update can change their
+> behavior, and apps that use them risk App Store rejection.
 
 ## Installation
 
@@ -67,7 +71,7 @@ Add Variablur to a Swift package with Swift Package Manager:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/whatsinlab/variablur.git", branch: "main"),
+    .package(url: "https://github.com/whatsinlab/variablur.git", .upToNextMinor(from: "0.2.0")),
 ]
 ```
 
@@ -77,13 +81,19 @@ Then add `Variablur` to the target that uses it:
 .target(
     name: "YourTarget",
     dependencies: [
-        "Variablur",
+        .product(name: "Variablur", package: "variablur"),
     ]
 )
 ```
 
 You can also add the package in Xcode with **File > Add Package
-Dependencies...** and the repository URL.
+Dependencies...** and the repository URL. Choose **Up to Next Minor Version**
+starting at `0.2.0` to receive fixes in the `0.2.x` series.
+
+On first build, Xcode may ask you to review and enable `VariablurMetalPlugin`.
+The plugin compiles the mask shaders and bundles `Variablur.iOS.metallib`.
+If Xcode reports a missing Metal toolchain, install it under **Xcode > Settings >
+Components**.
 
 ## Usage
 
@@ -135,9 +145,39 @@ On newer platforms, Variablur can also sample SwiftUI `UnitCurve` values:
 ```swift
 if #available(iOS 17.0, macOS 14.0, *) {
     content
-        .blur(22, variation: .bottom(.init(.snappy), height: 120))
+        .blur(22, variation: .bottom(Curve(.circularEaseOut), height: 120))
 }
 ```
+
+### Snapshots and context menu previews
+
+SwiftUI cannot flatten Variablur’s live UIKit view into an image. Context menu
+previews, `ImageRenderer`, and `drawingGroup()` can omit the blur or log
+`Unable to render flattened version of PlatformViewRepresentableAdaptor`.
+
+For a static preview, use this **instead of** the live modifier. It fades in a
+uniformly blurred copy of the image, so it approximates a bottom fade without
+changing the blur radius per pixel.
+
+```swift
+let image = Image("Backdrop").resizable().scaledToFill()
+image.overlay(
+    image.blur(radius: 18).mask(
+        LinearGradient(
+            gradient: Gradient(colors: [.clear, .black]),
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    )
+)
+.clipped()
+```
+
+## Further reading
+
+- [0.2.0 release notes](CHANGELOG.md)
+- [Mask memory and update benchmarks](Documentations/Performance.md)
+- [Rendering architecture](Documentations/Architecture.md) and [API specification](Documentations/Specification.md)
 
 ## License
 
