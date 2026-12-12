@@ -26,54 +26,16 @@ enum CompilerFailure: Error, LocalizedError {
     }
 }
 
-struct Invocation {
-    let input: String
-    let iosOutput: String
-    let macOSOutput: String
-    let workDirectory: String
-}
-
-func argument(_ name: String) -> String? {
+func argument(_ name: String) throws -> String {
     guard let index = CommandLine.arguments.firstIndex(of: name),
-          CommandLine.arguments.indices.contains(index + 1)
+        CommandLine.arguments.indices.contains(index + 1)
     else {
-        return nil
+        throw CompilerFailure.missing(name)
     }
     return CommandLine.arguments[index + 1]
 }
 
-func parseInvocation() throws -> Invocation {
-    guard let input = argument("--input") else {
-        throw CompilerFailure.missing("--input")
-    }
-    guard let iosOutput = argument("--ios-output") else {
-        throw CompilerFailure.missing("--ios-output")
-    }
-    guard let macOSOutput = argument("--macos-output") else {
-        throw CompilerFailure.missing("--macos-output")
-    }
-    guard let workDirectory = argument("--work-directory") else {
-        throw CompilerFailure.missing("--work-directory")
-    }
-
-    let root = URL(fileURLWithPath: workDirectory).standardizedFileURL.path
-    for output in [iosOutput, macOSOutput] {
-        let path = URL(fileURLWithPath: output).standardizedFileURL.path
-        guard path.hasPrefix(root) else {
-            throw CompilerFailure.outputOutsidePluginDirectory(path)
-        }
-    }
-
-    return Invocation(
-        input: input,
-        iosOutput: iosOutput,
-        macOSOutput: macOSOutput,
-        workDirectory: workDirectory
-    )
-}
-
-@discardableResult
-func runXcrun(_ arguments: [String]) throws -> String {
+func runXcrun(_ arguments: [String]) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
     process.arguments = arguments
@@ -83,21 +45,26 @@ func runXcrun(_ arguments: [String]) throws -> String {
     process.standardError = pipe
 
     try process.run()
+    let output = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
-
-    let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
     guard process.terminationStatus == 0 else {
-        throw CompilerFailure.commandFailed(output)
+        throw CompilerFailure.commandFailed(String(decoding: output, as: UTF8.self))
     }
-    return output
 }
 
-func compile(input: String, sdk: String, minVersionFlag: String, minVersion: String, output: String) throws {
-    let outputURL = URL(fileURLWithPath: output)
-    try FileManager.default.createDirectory(
-        at: outputURL.deletingLastPathComponent(),
-        withIntermediateDirectories: true
-    )
+func compile() throws {
+    let input = try argument("--input")
+    let output = try argument("--ios-output")
+    let workDirectory = try argument("--work-directory")
+
+    // Normalize both paths lexically: the output may not exist yet.
+    let root = URL(fileURLWithPath: workDirectory).standardized.pathComponents
+    let outputURL = URL(fileURLWithPath: output).standardized
+    let directory = outputURL.deletingLastPathComponent()
+    guard directory.pathComponents.starts(with: root) else {
+        throw CompilerFailure.outputOutsidePluginDirectory(output)
+    }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
     let airURL = outputURL.deletingPathExtension().appendingPathExtension("air")
     defer {
@@ -105,18 +72,18 @@ func compile(input: String, sdk: String, minVersionFlag: String, minVersion: Str
     }
 
     try runXcrun([
-        "--sdk", sdk,
+        "--sdk", "iphoneos",
         "metal",
         "-c",
         "-fcikernel",
         "-fmodules=none",
-        minVersionFlag + minVersion,
+        "-mios-version-min=14.0",
         input,
         "-o", airURL.path,
     ])
 
     try runXcrun([
-        "--sdk", sdk,
+        "--sdk", "iphoneos",
         "metallib",
         "-cikernel",
         airURL.path,
@@ -125,21 +92,7 @@ func compile(input: String, sdk: String, minVersionFlag: String, minVersion: Str
 }
 
 do {
-    let invocation = try parseInvocation()
-    try compile(
-        input: invocation.input,
-        sdk: "iphoneos",
-        minVersionFlag: "-mios-version-min=",
-        minVersion: "14.0",
-        output: invocation.iosOutput
-    )
-    try compile(
-        input: invocation.input,
-        sdk: "macosx",
-        minVersionFlag: "-mmacosx-version-min=",
-        minVersion: "11.0",
-        output: invocation.macOSOutput
-    )
+    try compile()
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
     Foundation.exit(1)

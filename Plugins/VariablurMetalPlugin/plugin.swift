@@ -29,7 +29,6 @@ struct VariablurMetalPlugin: BuildToolPlugin {
             let baseName = file.url.deletingPathExtension().lastPathComponent
                 .replacingOccurrences(of: ".ci", with: "")
             let iosOutput = context.pluginWorkDirectoryURL.appending(path: "\(baseName).iOS.metallib")
-            let macOSOutput = context.pluginWorkDirectoryURL.appending(path: "\(baseName).macOS.metallib")
 
             return .buildCommand(
                 displayName: "Compile Variablur Core Image kernels",
@@ -37,13 +36,11 @@ struct VariablurMetalPlugin: BuildToolPlugin {
                 arguments: [
                     "--input", file.url.path(percentEncoded: false),
                     "--ios-output", iosOutput.path(percentEncoded: false),
-                    "--macos-output", macOSOutput.path(percentEncoded: false),
                     "--work-directory", context.pluginWorkDirectoryURL.path(percentEncoded: false),
                 ],
                 inputFiles: [file.url],
-                outputFiles: [iosOutput, macOSOutput]
+                outputFiles: [iosOutput]
             )
         }
     }
 }
-
