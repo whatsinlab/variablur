@@ -2,9 +2,9 @@
 
 ## 0.2.1 (unreleased)
 
-- If iOS cannot create the live filter, rejects an input, or fails to render a
-  mask, Variablur hides the overlay and retries on the next layout. This keeps
-  the original content visible instead of showing a uniform blur or an old fade.
+- If Variablur cannot create the live filter, verify its inputs or render the
+  mask, it hides the overlay and retries on the next layout. This keeps the
+  original content visible instead of showing a black overlay or an old fade.
 - Perimeter blur uses a size-based corner radius when iOS cannot provide the
   display corner radius.
 

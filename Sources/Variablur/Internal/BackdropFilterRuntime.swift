@@ -28,8 +28,8 @@ enum BackdropFilterRuntime {
     }
 
     static func makeFilter(ofType type: NSObject.Type?) -> NSObject? {
-        guard let filter = VariablurMakeFilter(type), VariablurSetInput(filter, "inputNormalizeEdges", true) else {
-            logger.error("Failed to instantiate variable blur filter.")
+        guard let filter = VariablurMakeFilter(type, radiusInputKey, maskImageInputKey) else {
+            logger.error("Variable blur filter or required inputs unavailable.")
             return nil
         }
         return filter

@@ -1,7 +1,8 @@
 #import "VariablurRuntime.h"
 
-@interface NSObject (VariablurFilterFactory)
+@interface NSObject (VariablurFilter)
 + (NSObject *)filterWithType:(NSString *)type;
+- (NSString *)CAMLTypeForKey:(NSString *)key;
 @end
 
 CGFloat VariablurDisplayCornerRadius(NSObject *screen) {
@@ -15,17 +16,27 @@ CGFloat VariablurDisplayCornerRadius(NSObject *screen) {
     }
 }
 
-NSObject *VariablurMakeFilter(Class filterClass) {
+NSObject *VariablurMakeFilter(Class filterClass, NSString *radiusKey, NSString *maskKey) {
     if (![filterClass respondsToSelector:@selector(filterWithType:)]) return nil;
     @try {
-        return [filterClass filterWithType:@"variableBlur"];
+        NSObject *filter = [filterClass filterWithType:@"variableBlur"];
+        // CAFilter stores and returns even unknown KVC keys. Check what the
+        // filter actually declares before attaching a potentially unmasked blur.
+        NSString *normalizeEdgesKey = @"inputNormalizeEdges";
+        if (![filter respondsToSelector:@selector(CAMLTypeForKey:)] ||
+            ![@"real" isEqual:[filter CAMLTypeForKey:radiusKey]] ||
+            ![@"CGImage" isEqual:[filter CAMLTypeForKey:maskKey]] ||
+            ![@"bool" isEqual:[filter CAMLTypeForKey:normalizeEdgesKey]]) {
+            return nil;
+        }
+        [filter setValue:@YES forKey:normalizeEdgesKey];
+        return filter;
     } @catch (NSException *exception) {
         return nil;
     }
 }
 
-// CAFilter accepts dynamic keys without advertising setters. Swift cannot
-// catch the Objective-C exception that KVC raises for a rejected input.
+// Swift cannot catch the Objective-C exception that KVC raises for a rejected input.
 BOOL VariablurSetInput(NSObject *object, NSString *key, id value) {
     @try {
         [object setValue:value forKey:key];

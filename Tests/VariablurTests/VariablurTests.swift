@@ -277,16 +277,31 @@ import SwiftUI
     #expect(blurViews(in: host.view) == [primary])
 }
 
-private final class FilterWithoutMaskInput: NSObject {
-    @objc class func filterWithType(_: String) -> NSObject { FilterWithoutMaskInput() }
+private class FilterRejectingMask: NSObject {
+    @objc class func filterWithType(_: String) -> NSObject { FilterRejectingMask() }
     @objc var inputNormalizeEdges = false
     @objc var inputRadius: CGFloat = 0
+
+    @objc(CAMLTypeForKey:)
+    func inputType(forKey key: String) -> String? {
+        ["inputNormalizeEdges": "bool", "inputRadius": "real", "inputMaskImage": "CGImage"][key]
+    }
+}
+
+// Like CAFilter, this object stores the mask via KVC even though it cannot use it.
+private final class FilterIgnoringMask: FilterRejectingMask {
+    override class func filterWithType(_: String) -> NSObject { FilterIgnoringMask() }
+    @objc var inputMaskImage: AnyObject?
+
+    override func inputType(forKey key: String) -> String? {
+        key == "inputMaskImage" ? nil : super.inputType(forKey: key)
+    }
 }
 
 @MainActor
 @Test func unavailableFilterHooksLeaveContentUnobscured() {
     let configuration = Variation.bottom(height: 32).configurations(radius: 8).primary
-    for type: NSObject.Type? in [nil, NSObject.self, FilterWithoutMaskInput.self] {
+    for type: NSObject.Type? in [nil, NSObject.self, FilterRejectingMask.self, FilterIgnoringMask.self] {
         let view = VariablurUIView(configuration: configuration, filterClass: type)
         view.bounds.size = CGSize(width: 120, height: 80)
         view.layoutIfNeeded()
