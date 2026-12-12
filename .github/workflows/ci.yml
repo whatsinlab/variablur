@@ -1,0 +1,32 @@
+name: Variablur
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: swift format lint --strict -r Sources Plugins Tests Documentations
+      - name: Check the Metal compiler
+        run: |
+          if ! xcrun --sdk iphoneos metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+      - name: Test the macOS package
+        run: swift test
+      - name: Test the iOS renderer
+        run: |
+          xcodebuild test -scheme Variablur-Package \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
+            -parallel-testing-enabled NO
