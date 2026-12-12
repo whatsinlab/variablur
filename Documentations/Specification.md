@@ -230,7 +230,9 @@ Current non-goals:
 Requirements:
 
 - Runtime key strings must stay internal.
-- Runtime setup must not crash if the private filter cannot be created.
+- Missing private hooks and rejected filter inputs must not crash the app.
+- Verify that the filter declares the required input types before installing it. A successful key-value write alone does not establish support.
+- If filter setup or mask rendering fails, hide the overlay, release the previous mask and retry on the next layout.
 - Runtime updates must request a matching mask when pixel dimensions, scale, or mode change.
 - Radius-only updates must change the filter strength and reuse the installed mask.
 - A view with empty bounds must release its installed mask and request one when its bounds become valid again.

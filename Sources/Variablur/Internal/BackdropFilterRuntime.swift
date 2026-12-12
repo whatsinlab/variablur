@@ -9,6 +9,7 @@
 #if canImport(UIKit)
 import OSLog
 import UIKit
+internal import VariablurRuntime
 
 @MainActor
 enum BackdropFilterRuntime {
@@ -16,26 +17,24 @@ enum BackdropFilterRuntime {
 
     static let radiusInputKey = "inputRadius"
     static let maskImageInputKey = "inputMaskImage"
-    static let layerCaptureScaleKey = "scale"
 
     static var displayCornerRadius: CGFloat {
-        UIScreen.main.value(forKey: "_displayCornerRadius") as? CGFloat ?? 0
+        VariablurDisplayCornerRadius(UIScreen.main)
     }
 
-    static func makeFilter(radius: CGFloat) -> NSObject? {
-        guard let filterClass = NSClassFromString("CAFilter") as? NSObject.Type else {
-            logger.error("Failed to resolve CAFilter runtime class.")
+    static func setCaptureScale(_ scale: CGFloat, on layer: CALayer) -> Bool {
+        layer.responds(to: NSSelectorFromString("setScale:")) && VariablurSetInput(layer, "scale", scale)
+    }
+
+    static func resolveFilterClass() -> NSObject.Type? {
+        NSClassFromString("CAFilter") as? NSObject.Type
+    }
+
+    static func makeFilter(ofType type: NSObject.Type?) -> NSObject? {
+        guard let filter = VariablurMakeFilter(type, radiusInputKey, maskImageInputKey) else {
+            logger.error("Variable blur filter or required inputs unavailable.")
             return nil
         }
-
-        let factory = NSSelectorFromString("filterWithType:")
-        guard let filter = filterClass.perform(factory, with: "variableBlur")?.takeUnretainedValue() as? NSObject else {
-            logger.error("Failed to instantiate variable blur filter.")
-            return nil
-        }
-
-        filter.setValue(radius, forKey: radiusInputKey)
-        filter.setValue(true, forKey: "inputNormalizeEdges")
         return filter
     }
 }

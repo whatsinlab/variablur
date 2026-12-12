@@ -277,6 +277,98 @@ import SwiftUI
     #expect(blurViews(in: host.view) == [primary])
 }
 
+private class FilterRejectingMask: NSObject {
+    @objc class func filterWithType(_: String) -> NSObject { FilterRejectingMask() }
+    @objc var inputNormalizeEdges = false
+    @objc var inputRadius: CGFloat = 0
+
+    @objc(CAMLTypeForKey:)
+    func inputType(forKey key: String) -> String? {
+        ["inputNormalizeEdges": "bool", "inputRadius": "real", "inputMaskImage": "CGImage"][key]
+    }
+}
+
+// Like CAFilter, this object stores the mask via KVC even though it cannot use it.
+private final class FilterIgnoringMask: FilterRejectingMask {
+    override class func filterWithType(_: String) -> NSObject { FilterIgnoringMask() }
+    @objc var inputMaskImage: AnyObject?
+
+    override func inputType(forKey key: String) -> String? {
+        key == "inputMaskImage" ? nil : super.inputType(forKey: key)
+    }
+}
+
+@MainActor
+@Test func unavailableFilterHooksLeaveContentUnobscured() {
+    let configuration = Variation.bottom(height: 32).configurations(radius: 8).primary
+    for type: NSObject.Type? in [nil, NSObject.self, FilterRejectingMask.self, FilterIgnoringMask.self] {
+        let view = VariablurUIView(configuration: configuration, resolveFilterClass: { type })
+        view.bounds.size = CGSize(width: 120, height: 80)
+        view.layoutIfNeeded()
+        #expect(view.isHidden)
+    }
+    #expect(!BackdropFilterRuntime.setCaptureScale(2, on: CALayer()))
+}
+
+@MainActor
+@Test func missingFilterClassRecoversOnTheNextLayout() throws {
+    let variation = Variation.bottom(height: 32)
+    var lookups = 0
+    let view = VariablurUIView(
+        configuration: variation.configurations(radius: 8).primary,
+        resolveFilterClass: {
+            lookups += 1
+            return lookups == 1 ? nil : BackdropFilterRuntime.resolveFilterClass()
+        }
+    )
+    view.bounds.size = CGSize(width: 120, height: 80)
+    view.layoutIfNeeded()
+    #expect(view.isHidden)
+
+    view.setNeedsLayout()
+    view.layoutIfNeeded()
+    #expect(!view.isHidden)
+    let filter = try #require(view.subviews.first?.layer.filters?.first as? NSObject)
+    #expect(filter.value(forKey: BackdropFilterRuntime.maskImageInputKey) != nil)
+
+    view.update(configuration: variation.configurations(radius: 16).primary)
+    #expect(lookups == 2)
+}
+
+@MainActor
+@Test func failedMaskUpdateRemovesStaleBlurAndRetriesOnLayout() throws {
+    let initial = Variation.bottom(height: 32).configurations(radius: 8).primary
+    let changed = Variation.top(height: 60).configurations(radius: 16).primary
+    var attempts = 0
+    let view = VariablurUIView(
+        configuration: initial,
+        makeMask: { request in
+            attempts += 1
+            return attempts == 2 ? nil : VariablurMaskRenderer.makeMaskImage(for: request)
+        }
+    )
+    view.bounds.size = CGSize(width: 120, height: 80)
+    view.layoutIfNeeded()
+    let layer = try #require(view.subviews.first?.layer)
+    let filter = try #require(layer.filters?.first as? NSObject)
+    let key = BackdropFilterRuntime.maskImageInputKey
+    let original = try #require(filter.value(forKey: key)) as AnyObject
+    #expect(!view.isHidden)
+
+    view.update(configuration: changed)
+    #expect(view.isHidden)
+    #expect(layer.filters?.first == nil)
+    #expect(filter.value(forKey: key) == nil)
+
+    view.setNeedsLayout()
+    view.layoutIfNeeded()
+    let restored = try #require(layer.filters?.first as? NSObject)
+    let mask = try #require(restored.value(forKey: key)) as AnyObject
+    #expect(!view.isHidden)
+    #expect(ObjectIdentifier(mask) != ObjectIdentifier(original))
+    #expect(restored.value(forKey: BackdropFilterRuntime.radiusInputKey) as? CGFloat == 16)
+}
+
 @MainActor
 @Test func radiusUpdatesReuseTheInstalledMaskUntilTheFadeChanges() throws {
     let variation = Variation.bottom(.easeOut, height: 32)
