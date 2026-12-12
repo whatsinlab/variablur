@@ -12,7 +12,7 @@ internal import VariablurRuntime
 
 final class VariablurUIView: UIVisualEffectView {
     private var configuration: VariablurConfiguration
-    private let filterClass: NSObject.Type?
+    private let resolveFilterClass: @MainActor () -> NSObject.Type?
     private let makeMask: @MainActor (MaskRequest) -> CGImage?
     private var backdropFilter: NSObject?
     private weak var installedLayer: CALayer?
@@ -24,11 +24,11 @@ final class VariablurUIView: UIVisualEffectView {
 
     init(
         configuration: VariablurConfiguration,
-        filterClass: NSObject.Type? = BackdropFilterRuntime.filterClass,
+        resolveFilterClass: @escaping @MainActor () -> NSObject.Type? = BackdropFilterRuntime.resolveFilterClass,
         makeMask: @escaping @MainActor (MaskRequest) -> CGImage? = VariablurMaskRenderer.makeMaskImage
     ) {
         self.configuration = configuration
-        self.filterClass = filterClass
+        self.resolveFilterClass = resolveFilterClass
         self.makeMask = makeMask
         super.init(effect: UIBlurEffect(style: .regular))
         isUserInteractionEnabled = false
@@ -89,7 +89,7 @@ final class VariablurUIView: UIVisualEffectView {
         let attaching = effectLayer !== installedLayer
         guard refresh || needsMask || attaching else { return }
 
-        guard let filter = backdropFilter ?? BackdropFilterRuntime.makeFilter(ofType: filterClass) else {
+        guard let filter = backdropFilter ?? BackdropFilterRuntime.makeFilter(ofType: resolveFilterClass()) else {
             hideBlur()
             return
         }

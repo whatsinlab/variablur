@@ -302,7 +302,7 @@ private final class FilterIgnoringMask: FilterRejectingMask {
 @Test func unavailableFilterHooksLeaveContentUnobscured() {
     let configuration = Variation.bottom(height: 32).configurations(radius: 8).primary
     for type: NSObject.Type? in [nil, NSObject.self, FilterRejectingMask.self, FilterIgnoringMask.self] {
-        let view = VariablurUIView(configuration: configuration, filterClass: type)
+        let view = VariablurUIView(configuration: configuration, resolveFilterClass: { type })
         view.bounds.size = CGSize(width: 120, height: 80)
         view.layoutIfNeeded()
         #expect(view.isHidden)
@@ -311,14 +311,42 @@ private final class FilterIgnoringMask: FilterRejectingMask {
 }
 
 @MainActor
+@Test func missingFilterClassRecoversOnTheNextLayout() throws {
+    let variation = Variation.bottom(height: 32)
+    var lookups = 0
+    let view = VariablurUIView(
+        configuration: variation.configurations(radius: 8).primary,
+        resolveFilterClass: {
+            lookups += 1
+            return lookups == 1 ? nil : BackdropFilterRuntime.resolveFilterClass()
+        }
+    )
+    view.bounds.size = CGSize(width: 120, height: 80)
+    view.layoutIfNeeded()
+    #expect(view.isHidden)
+
+    view.setNeedsLayout()
+    view.layoutIfNeeded()
+    #expect(!view.isHidden)
+    let filter = try #require(view.subviews.first?.layer.filters?.first as? NSObject)
+    #expect(filter.value(forKey: BackdropFilterRuntime.maskImageInputKey) != nil)
+
+    view.update(configuration: variation.configurations(radius: 16).primary)
+    #expect(lookups == 2)
+}
+
+@MainActor
 @Test func failedMaskUpdateRemovesStaleBlurAndRetriesOnLayout() throws {
     let initial = Variation.bottom(height: 32).configurations(radius: 8).primary
     let changed = Variation.top(height: 60).configurations(radius: 16).primary
     var attempts = 0
-    let view = VariablurUIView(configuration: initial) { request in
-        attempts += 1
-        return attempts == 2 ? nil : VariablurMaskRenderer.makeMaskImage(for: request)
-    }
+    let view = VariablurUIView(
+        configuration: initial,
+        makeMask: { request in
+            attempts += 1
+            return attempts == 2 ? nil : VariablurMaskRenderer.makeMaskImage(for: request)
+        }
+    )
     view.bounds.size = CGSize(width: 120, height: 80)
     view.layoutIfNeeded()
     let layer = try #require(view.subviews.first?.layer)

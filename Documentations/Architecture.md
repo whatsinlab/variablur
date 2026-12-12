@@ -124,7 +124,9 @@ Files:
 
 The bridge also enables edge normalization, reads the display corner radius and catches Objective-C exceptions that Swift cannot catch.
 
-`VariablurUIView` stays hidden until the filter accepts the radius and mask. A radius change reuses the installed mask. Core Animation needs the view to clear and reassign the filter for the new radius to appear. If the view collapses or a mask update fails, it hides the overlay, detaches the filter and releases the old mask. The next layout retries with the current configuration.
+`VariablurUIView` looks up `CAFilter` when it needs a new filter. If the lookup fails, the view stays hidden and tries again on the next layout. A radius change reuses the installed filter and mask. Core Animation needs the view to clear and reassign the filter for the new radius to appear.
+
+If the view collapses or a mask update fails, it hides the overlay, detaches the filter and releases the old mask. The next layout retries with the current configuration.
 
 ## Metal/Core Image Mask Rendering
 

@@ -15,7 +15,6 @@ internal import VariablurRuntime
 enum BackdropFilterRuntime {
     private static let logger = Logger(subsystem: "com.whatsinlab.variablur", category: "BackdropFilterRuntime")
 
-    static let filterClass = NSClassFromString("CAFilter") as? NSObject.Type
     static let radiusInputKey = "inputRadius"
     static let maskImageInputKey = "inputMaskImage"
 
@@ -25,6 +24,10 @@ enum BackdropFilterRuntime {
 
     static func setCaptureScale(_ scale: CGFloat, on layer: CALayer) -> Bool {
         layer.responds(to: NSSelectorFromString("setScale:")) && VariablurSetInput(layer, "scale", scale)
+    }
+
+    static func resolveFilterClass() -> NSObject.Type? {
+        NSClassFromString("CAFilter") as? NSObject.Type
     }
 
     static func makeFilter(ofType type: NSObject.Type?) -> NSObject? {
