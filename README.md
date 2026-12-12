@@ -175,7 +175,7 @@ image.overlay(
 
 ## Further reading
 
-- [0.2.0 release notes](CHANGELOG.md)
+- [Release notes](CHANGELOG.md)
 - [Mask memory and update benchmarks](Documentations/Performance.md)
 - [Rendering architecture](Documentations/Architecture.md) and [API specification](Documentations/Specification.md)
 

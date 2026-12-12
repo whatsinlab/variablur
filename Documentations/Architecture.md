@@ -118,10 +118,11 @@ Files:
 
 - `Sources/Variablur/Runtime/VariablurUIView.swift`
 - `Sources/Variablur/Internal/BackdropFilterRuntime.swift`
+- `Sources/VariablurRuntime/VariablurRuntime.m`
 
-`BackdropFilterRuntime` creates the filter, sets its initial radius and edge normalization, and reads the display corner radius. It keeps the private platform names and keys in one place.
+`BackdropFilterRuntime` creates the filter, enables edge normalization and reads the display corner radius. `CAFilter` accepts dynamic inputs without advertising setters. The Objective-C bridge catches exceptions from the factory and key-value access because Swift cannot catch them.
 
-`VariablurUIView` installs the filter and updates it as the view changes. A radius change reuses the installed mask. Core Animation needs the view to clear and reassign the filter for the new radius to appear. When the view collapses, it clears the filter’s mask and requests one again when its bounds become valid.
+`VariablurUIView` stays hidden until the filter accepts the radius and mask. A radius change reuses the installed mask. Core Animation needs the view to clear and reassign the filter for the new radius to appear. If the view collapses or a mask update fails, it hides the overlay, detaches the filter and releases the old mask. The next layout retries with the current configuration.
 
 ## Metal/Core Image Mask Rendering
 

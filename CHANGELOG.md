@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.1 (unreleased)
+
+- If iOS cannot create the live filter, rejects an input, or fails to render a
+  mask, Variablur hides the overlay and retries on the next layout. This keeps
+  the original content visible instead of showing a uniform blur or an old fade.
+- Perimeter blur uses a size-based corner radius when iOS cannot provide the
+  display corner radius.
+
+## 0.2.0 (2026-12-12)
 
 Existing 0.1.0 calls need no changes. `Curve` now conforms to `Hashable`, so
 you can use curves as dictionary keys or store them in a set.
