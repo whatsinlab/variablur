@@ -14,15 +14,19 @@ let package = Package(
         .library(
             name: "Variablur",
             targets: ["Variablur"]
-        ),
+        )
     ],
     targets: [
         .target(
             name: "Variablur",
+            dependencies: [
+                .target(name: "VariablurRuntime", condition: .when(platforms: [.iOS, .macCatalyst, .tvOS, .visionOS]))
+            ],
             plugins: [
-                .plugin(name: "VariablurMetalPlugin"),
+                .plugin(name: "VariablurMetalPlugin")
             ]
         ),
+        .target(name: "VariablurRuntime"),
         .testTarget(
             name: "VariablurTests",
             dependencies: ["Variablur"]

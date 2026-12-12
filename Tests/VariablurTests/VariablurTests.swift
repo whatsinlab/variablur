@@ -277,6 +277,55 @@ import SwiftUI
     #expect(blurViews(in: host.view) == [primary])
 }
 
+private final class FilterWithoutMaskInput: NSObject {
+    @objc class func filterWithType(_: String) -> NSObject { FilterWithoutMaskInput() }
+    @objc var inputNormalizeEdges = false
+    @objc var inputRadius: CGFloat = 0
+}
+
+@MainActor
+@Test func unavailableFilterHooksLeaveContentUnobscured() {
+    let configuration = Variation.bottom(height: 32).configurations(radius: 8).primary
+    for type: NSObject.Type? in [nil, NSObject.self, FilterWithoutMaskInput.self] {
+        let view = VariablurUIView(configuration: configuration, filterClass: type)
+        view.bounds.size = CGSize(width: 120, height: 80)
+        view.layoutIfNeeded()
+        #expect(view.isHidden)
+    }
+    #expect(!BackdropFilterRuntime.setCaptureScale(2, on: CALayer()))
+}
+
+@MainActor
+@Test func failedMaskUpdateRemovesStaleBlurAndRetriesOnLayout() throws {
+    let initial = Variation.bottom(height: 32).configurations(radius: 8).primary
+    let changed = Variation.top(height: 60).configurations(radius: 16).primary
+    var attempts = 0
+    let view = VariablurUIView(configuration: initial) { request in
+        attempts += 1
+        return attempts == 2 ? nil : VariablurMaskRenderer.makeMaskImage(for: request)
+    }
+    view.bounds.size = CGSize(width: 120, height: 80)
+    view.layoutIfNeeded()
+    let layer = try #require(view.subviews.first?.layer)
+    let filter = try #require(layer.filters?.first as? NSObject)
+    let key = BackdropFilterRuntime.maskImageInputKey
+    let original = try #require(filter.value(forKey: key)) as AnyObject
+    #expect(!view.isHidden)
+
+    view.update(configuration: changed)
+    #expect(view.isHidden)
+    #expect(layer.filters?.first == nil)
+    #expect(filter.value(forKey: key) == nil)
+
+    view.setNeedsLayout()
+    view.layoutIfNeeded()
+    let restored = try #require(layer.filters?.first as? NSObject)
+    let mask = try #require(restored.value(forKey: key)) as AnyObject
+    #expect(!view.isHidden)
+    #expect(mask !== original)
+    #expect(restored.value(forKey: BackdropFilterRuntime.radiusInputKey) as? CGFloat == 16)
+}
+
 @MainActor
 @Test func radiusUpdatesReuseTheInstalledMaskUntilTheFadeChanges() throws {
     let variation = Variation.bottom(.easeOut, height: 32)
