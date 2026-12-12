@@ -7,15 +7,12 @@
 //
 
 #if canImport(UIKit)
-import OSLog
 import UIKit
 
 final class VariablurUIView: UIVisualEffectView {
-    private let logger = Logger(subsystem: "com.whatsinlab.variablur", category: "VariablurUIView")
-
     private var configuration: VariablurConfiguration
     private var backdropFilter: NSObject?
-    private var lastMaskSignature: String?
+    private var installedMask: MaskRequest?
 
     private var currentScale: CGFloat {
         window?.screen.scale ?? UIScreen.main.scale
@@ -26,7 +23,6 @@ final class VariablurUIView: UIVisualEffectView {
         super.init(effect: UIBlurEffect(style: .regular))
         isUserInteractionEnabled = false
         installBackdropFilterIfNeeded()
-        updateMask(for: bounds.size, force: true)
     }
 
     @available(*, unavailable)
@@ -39,23 +35,24 @@ final class VariablurUIView: UIVisualEffectView {
             return
         }
 
+        let radiusChanged = self.configuration.radius != configuration.radius
         self.configuration = configuration
-        backdropFilter?.setValue(configuration.radius, forKey: BackdropFilterRuntime.radiusInputKey)
-        updateMask(for: bounds.size, force: true)
+        if radiusChanged {
+            backdropFilter?.setValue(configuration.radius, forKey: BackdropFilterRuntime.radiusInputKey)
+        }
+        updateFilter(refresh: radiusChanged)
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if let backdropLayer = subviews.first?.layer {
-            backdropLayer.setValue(currentScale, forKey: BackdropFilterRuntime.layerCaptureScaleKey)
-        }
-        installBackdropFilterIfNeeded()
-        updateMask(for: bounds.size, force: true)
+        guard let window else { return }
+        effectLayer?.setValue(window.screen.scale, forKey: BackdropFilterRuntime.layerCaptureScaleKey)
+        updateFilter(refresh: true)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        updateMask(for: bounds.size, force: false)
+        updateFilter()
     }
 
     override func traitCollectionDidChange(_: UITraitCollection?) {
@@ -67,74 +64,46 @@ final class VariablurUIView: UIVisualEffectView {
     }
 
     private func installBackdropFilterIfNeeded() {
-        if backdropFilter != nil {
+        guard backdropFilter == nil, let filter = BackdropFilterRuntime.makeFilter(radius: configuration.radius) else {
             return
         }
+        backdropFilter = filter
 
-        guard let filterClass = NSClassFromString(BackdropFilterRuntime.filterClassName) as? NSObject.Type else {
-            logger.error("Failed to resolve CAFilter runtime class.")
-            return
-        }
-
-        guard
-            let filter = filterClass.perform(
-                NSSelectorFromString(BackdropFilterRuntime.filterFactorySelector),
-                with: BackdropFilterRuntime.variableBackdropFilterType
-            )?.takeUnretainedValue() as? NSObject
-        else {
-            logger.error("Failed to instantiate variable blur filter.")
-            return
-        }
-
-        filter.setValue(configuration.radius, forKey: BackdropFilterRuntime.radiusInputKey)
-        filter.setValue(true, forKey: BackdropFilterRuntime.edgeNormalizationInputKey)
-        effectLayer?.filters = [filter]
-
-        for subview in subviews.dropFirst() {
+        let effectSubviews = subviews
+        effectSubviews.first?.layer.filters = [filter]
+        for subview in effectSubviews.dropFirst() {
             subview.alpha = 0
         }
-
-        backdropFilter = filter
     }
 
-    private func updateMask(for size: CGSize, force: Bool) {
-        guard size.width > 0, size.height > 0 else {
+    private func updateFilter(refresh: Bool = false) {
+        guard let request = MaskRequest(size: bounds.size, scale: currentScale, mode: configuration.mode) else {
+            if installedMask != nil {
+                backdropFilter?.setValue(nil, forKey: BackdropFilterRuntime.maskImageInputKey)
+                installedMask = nil
+            }
             return
         }
+
+        let needsMask = request != installedMask
+        guard refresh || needsMask else { return }
 
         installBackdropFilterIfNeeded()
-        guard let backdropFilter else {
+        guard let backdropFilter, let effectLayer else {
             return
         }
 
-        let signature = "w:\(size.width)|h:\(size.height)|s:\(currentScale)|\(configuration.signature)"
-        if !force, lastMaskSignature == signature {
-            return
-        }
-        lastMaskSignature = signature
-
-        guard let maskImage = VariablurMaskRenderer.makeMaskImage(
-            size: size,
-            scale: currentScale,
-            configuration: configuration
-        ) else {
-            logger.error("Failed to generate variable blur mask image.")
-            return
+        if needsMask {
+            guard let image = VariablurMaskRenderer.makeMaskImage(for: request) else { return }
+            backdropFilter.setValue(image, forKey: BackdropFilterRuntime.maskImageInputKey)
+            installedMask = request
         }
 
-        backdropFilter.setValue(maskImage, forKey: BackdropFilterRuntime.maskImageInputKey)
-        refreshInstalledFilter(backdropFilter)
-    }
-
-    private func refreshInstalledFilter(_ filter: NSObject) {
-        guard let effectLayer else {
-            return
-        }
-
+        // Reassigning the same filter alone leaves the old blur on screen.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        effectLayer.filters = []
-        effectLayer.filters = [filter]
+        effectLayer.filters = nil
+        effectLayer.filters = [backdropFilter]
         CATransaction.commit()
     }
 }

@@ -7,21 +7,36 @@
 //
 
 #if canImport(UIKit)
+import OSLog
 import UIKit
 
+@MainActor
 enum BackdropFilterRuntime {
-    static let filterClassName = "CAFilter"
-    static let filterFactorySelector = "filterWithType:"
-
-    // Apple-private CAFilter type. This is a platform runtime identifier,
-    // not the package name.
-    static let variableBackdropFilterType = "variableBlur"
+    private static let logger = Logger(subsystem: "com.whatsinlab.variablur", category: "BackdropFilterRuntime")
 
     static let radiusInputKey = "inputRadius"
-    static let edgeNormalizationInputKey = "inputNormalizeEdges"
     static let maskImageInputKey = "inputMaskImage"
-
     static let layerCaptureScaleKey = "scale"
-    static let displayCornerRadiusKey = "_displayCornerRadius"
+
+    static var displayCornerRadius: CGFloat {
+        UIScreen.main.value(forKey: "_displayCornerRadius") as? CGFloat ?? 0
+    }
+
+    static func makeFilter(radius: CGFloat) -> NSObject? {
+        guard let filterClass = NSClassFromString("CAFilter") as? NSObject.Type else {
+            logger.error("Failed to resolve CAFilter runtime class.")
+            return nil
+        }
+
+        let factory = NSSelectorFromString("filterWithType:")
+        guard let filter = filterClass.perform(factory, with: "variableBlur")?.takeUnretainedValue() as? NSObject else {
+            logger.error("Failed to instantiate variable blur filter.")
+            return nil
+        }
+
+        filter.setValue(radius, forKey: radiusInputKey)
+        filter.setValue(true, forKey: "inputNormalizeEdges")
+        return filter
+    }
 }
 #endif

@@ -9,7 +9,7 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-enum VariablurMode: Equatable {
+enum VariablurMode: Hashable {
     case all(curve: Curve)
     case directional(
         curve: Curve,
@@ -20,17 +20,51 @@ enum VariablurMode: Equatable {
 }
 
 struct VariablurConfiguration: Equatable {
-    var radius: CGFloat
-    var mode: VariablurMode
+    let radius: CGFloat
+    let mode: VariablurMode
 }
 
-extension VariablurConfiguration {
-    var signature: String {
-        switch mode {
+extension UnitPoint {
+    fileprivate var finitePoint: UnitPoint? { x.isFinite && y.isFinite ? self : nil }
+    fileprivate var opposite: UnitPoint { UnitPoint(x: 1 - x, y: 1 - y) }
+}
+
+extension Variation {
+    func configurations(radius: CGFloat) -> (primary: VariablurConfiguration, secondary: VariablurConfiguration?) {
+        func directional(
+            _ curve: Curve,
+            height: CGFloat,
+            from start: UnitPoint,
+            to end: UnitPoint? = nil
+        ) -> VariablurConfiguration {
+            // Resolve invalid endpoints once, before NaN can defeat mask reuse.
+            let end = end?.finitePoint
+            let start = start.finitePoint ?? end?.opposite ?? .top
+            return VariablurConfiguration(
+                radius: radius,
+                mode: .directional(curve: curve, startPoint: start, endPoint: end ?? start.opposite, height: height)
+            )
+        }
+
+        switch self {
         case let .all(curve):
-            return "r:\(radius)|mode:all|c:\(curve)"
-        case let .directional(curve, startPoint, endPoint, height):
-            return "r:\(radius)|mode:directional|c:\(curve)|sx:\(startPoint.x)|sy:\(startPoint.y)|ex:\(endPoint.x)|ey:\(endPoint.y)|h:\(height)"
+            return (VariablurConfiguration(radius: radius, mode: .all(curve: curve)), nil)
+
+        case let .top(curve, height, start, end),
+            let .bottom(curve, height, start, end),
+            let .leading(curve, height, start, end),
+            let .trailing(curve, height, start, end),
+            let .horizontal(curve, height, start?, end),
+            let .vertical(curve, height, start?, end):
+            return (directional(curve, height: height, from: start, to: end), nil)
+
+        case let .horizontal(curve, height, nil, _):
+            return (
+                directional(curve, height: height, from: .leading), directional(curve, height: height, from: .trailing)
+            )
+
+        case let .vertical(curve, height, nil, _):
+            return (directional(curve, height: height, from: .top), directional(curve, height: height, from: .bottom))
         }
     }
 }

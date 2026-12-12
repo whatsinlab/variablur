@@ -26,6 +26,11 @@ extension View {
     /// .blur(18, variation: .bottom(.easeOut, height: 96))
     /// ```
     ///
+    /// This modifier is backed by a UIKit view. SwiftUI flattening renderers
+    /// such as `ImageRenderer` and `drawingGroup()` cannot rasterize that view;
+    /// applying those renderers to a hierarchy that contains Variablur may log
+    /// `Unable to render flattened version of PlatformViewRepresentableAdaptor`.
+    ///
     /// - Parameters:
     ///   - radius: The maximum blur radius, in points.
     ///   - variation: The placement, direction, and curve of the blur mask.
@@ -39,31 +44,30 @@ extension View {
         ignoreSafeArea: Bool = true
     ) -> some View {
         #if canImport(UIKit)
-        let configurations = variation.configurations(radius: radius)
         overlay(
-            ZStack {
-                ForEach(Array(configurations.enumerated()), id: \.offset) { _, configuration in
-                    VariablurView(configuration: configuration)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .variablurConditionalIgnoreSafeArea(ignoreSafeArea)
+            VariablurOverlay(radius: radius, variation: variation)
+                .ignoresSafeArea(edges: ignoreSafeArea ? .all : [])
         )
         #else
         self
         #endif
     }
-
 }
 
 #if canImport(UIKit)
-private extension View {
-    @ViewBuilder
-    func variablurConditionalIgnoreSafeArea(_ ignoreSafeArea: Bool) -> some View {
-        if ignoreSafeArea {
-            ignoresSafeArea()
-        } else {
-            self
+private struct VariablurOverlay: View {
+    let radius: CGFloat
+    let variation: Variation
+
+    var body: some View {
+        let (primary, secondary) = variation.configurations(radius: radius)
+        ZStack {
+            VariablurView(configuration: primary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let secondary {
+                VariablurView(configuration: secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
     }
 }
