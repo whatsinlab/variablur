@@ -322,7 +322,7 @@ private final class FilterWithoutMaskInput: NSObject {
     let restored = try #require(layer.filters?.first as? NSObject)
     let mask = try #require(restored.value(forKey: key)) as AnyObject
     #expect(!view.isHidden)
-    #expect(mask !== original)
+    #expect(ObjectIdentifier(mask) != ObjectIdentifier(original))
     #expect(restored.value(forKey: BackdropFilterRuntime.radiusInputKey) as? CGFloat == 16)
 }
 
